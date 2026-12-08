@@ -53,7 +53,7 @@ struct RunCommandView: View {
                 ]
             case .purge:
                 return [
-                    (.info, "Remove All removes every folder in the preview except iCloud-synced ones. To pick folders yourself, or to change where Mole looks for projects, use Terminal."),
+                    (.info, "Remove All removes every folder in the preview except iCloud-synced ones. To pick folders yourself, use Terminal. Folders… sets where Mole looks for projects."),
                 ]
             case .installer, .slim:
                 return []
@@ -191,6 +191,7 @@ struct RunCommandView: View {
     @State private var hideEmpty = true
     @State private var showingList: CleanList?
     @State private var volumes: [ExternalVolume] = []
+    @State private var showingFolders = false
 
     private var otherCommandBusy: Bool {
         model.busySession.map { $0 !== session } ?? false
@@ -248,6 +249,9 @@ struct RunCommandView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(kind.confirmMessage(preview: lastPreviewAmount, volume: selectedVolume))
+        }
+        .sheet(isPresented: $showingFolders) {
+            ProjectFoldersSheet(session: session)
         }
         .sheet(item: $showingList) { list in
             CleanListView(list: list)
@@ -321,6 +325,16 @@ struct RunCommandView: View {
                     }
                     .controlSize(.large)
                     .disabled(session.isRunning || otherCommandBusy || commandArguments == nil)
+                }
+
+                if kind == .purge {
+                    Button {
+                        showingFolders = true
+                    } label: {
+                        Label("Folders…", systemImage: "folder.badge.gearshape")
+                    }
+                    .controlSize(.large)
+                    .help("Choose the folders Mole looks in for projects")
                 }
 
                 if session.isRunning {

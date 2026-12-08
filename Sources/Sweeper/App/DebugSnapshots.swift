@@ -148,6 +148,17 @@ enum DebugSnapshots {
         model.purge.showSample(Samples.purge.components(separatedBy: "\n"), finished: true)
         await pause(1)
         await shot("purge-preview")
+        // Folders… reads the real ~/.config/mole/purge_paths; nothing is
+        // saved, since no one presses Save.
+        let folders = NSHostingView(rootView: ProjectFoldersSheet(session: model.purge))
+        let foldersWindow = NSWindow(contentRect: NSRect(x: 160, y: 160, width: 540, height: 420),
+                                     styleMask: [.titled], backing: .buffered, defer: false)
+        foldersWindow.isReleasedWhenClosed = false
+        foldersWindow.contentView = folders
+        foldersWindow.setContentSize(folders.fittingSize)
+        await pause(0.5)
+        await capture("project-folders", dir: dir, window: foldersWindow)
+        foldersWindow.close()
 
         model.selectedPane = .installer
         model.installer.showSample(Samples.installer.components(separatedBy: "\n"), finished: true)
