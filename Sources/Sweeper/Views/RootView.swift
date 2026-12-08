@@ -3,8 +3,14 @@ import SwiftUI
 
 enum Pane: String, CaseIterable, Identifiable {
     case status, clean, optimize, analyze, history
+    case apps, purge, installer, slim, external
 
     var id: String { rawValue }
+
+    /// The sidebar's sections: the everyday screens, then the commands that
+    /// free space one kind of file at a time.
+    static let main: [Pane] = [.status, .clean, .optimize, .analyze, .history]
+    static let freeUpSpace: [Pane] = [.apps, .purge, .installer, .slim, .external]
 
     var title: String {
         switch self {
@@ -13,6 +19,11 @@ enum Pane: String, CaseIterable, Identifiable {
         case .optimize: return "Optimize"
         case .analyze: return "Analyze"
         case .history: return "History"
+        case .apps: return "Apps"
+        case .purge: return "Projects"
+        case .installer: return "Installers"
+        case .slim: return "Slim Apps"
+        case .external: return "External Drives"
         }
     }
 
@@ -23,6 +34,11 @@ enum Pane: String, CaseIterable, Identifiable {
         case .optimize: return "wrench.and.screwdriver"
         case .analyze: return "chart.pie"
         case .history: return "clock.arrow.circlepath"
+        case .apps: return "square.grid.2x2"
+        case .purge: return "hammer"
+        case .installer: return "shippingbox"
+        case .slim: return "scissors"
+        case .external: return "externaldrive"
         }
     }
 }
@@ -59,7 +75,14 @@ struct RootView: View {
     private func sidebar(cli: MoleCLI) -> some View {
         List(selection: Binding(get: { model.selectedPane }, set: { model.selectedPane = $0 })) {
             Section("Sweeper") {
-                ForEach(Pane.allCases) { item in
+                ForEach(Pane.main) { item in
+                    Label(item.title, systemImage: item.systemImage)
+                        .badge(badge(for: item))
+                        .tag(item)
+                }
+            }
+            Section("Free Up Space") {
+                ForEach(Pane.freeUpSpace) { item in
                     Label(item.title, systemImage: item.systemImage)
                         .badge(badge(for: item))
                         .tag(item)
@@ -101,10 +124,23 @@ struct RootView: View {
 
     private func badge(for item: Pane) -> Text? {
         switch item {
-        case .clean where model.clean.isRunning: return Text("Running")
-        case .optimize where model.optimize.isRunning: return Text("Running")
         case .analyze where model.analyze.isScanning: return Text("Scanning")
-        default: return nil
+        case .apps where model.apps.isLoading: return Text("Scanning")
+        default:
+            return session(for: item)?.isRunning == true ? Text("Running") : nil
+        }
+    }
+
+    private func session(for item: Pane) -> CommandSession? {
+        switch item {
+        case .clean: return model.clean
+        case .optimize: return model.optimize
+        case .apps: return model.apps.preview
+        case .purge: return model.purge
+        case .installer: return model.installer
+        case .slim: return model.slim
+        case .external: return model.external
+        case .status, .analyze, .history: return nil
         }
     }
 
@@ -121,6 +157,16 @@ struct RootView: View {
             AnalyzeView(cli: cli)
         case .history:
             HistoryView(cli: cli)
+        case .apps:
+            AppsView(cli: cli)
+        case .purge:
+            RunCommandView(cli: cli, session: model.purge, kind: .purge)
+        case .installer:
+            RunCommandView(cli: cli, session: model.installer, kind: .installer)
+        case .slim:
+            RunCommandView(cli: cli, session: model.slim, kind: .slim)
+        case .external:
+            RunCommandView(cli: cli, session: model.external, kind: .external)
         }
     }
 }

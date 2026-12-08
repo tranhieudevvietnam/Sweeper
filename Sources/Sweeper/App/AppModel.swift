@@ -15,6 +15,15 @@ final class AppModel {
 
     let clean = CommandSession(command: "clean")
     let optimize = CommandSession(command: "optimize")
+    let purge = CommandSession(command: "purge")
+    let installer = CommandSession(command: "installer")
+    let slim = CommandSession(command: "slim")
+    /// `mo clean --external <drive>`.
+    let external = CommandSession(command: "clean", label: "clean --external")
+    let apps = AppsModel()
+    let touchID = TouchIDModel()
+    /// The drive the External Drives screen works on.
+    var externalVolume: String?
     let status = StatusModel()
     let analyze = AnalyzeModel()
     let history = HistoryModel()
@@ -120,12 +129,20 @@ final class AppModel {
         menuBarFeed = Task { await status.hold(cli: cli) }
     }
 
-    /// The streamed command currently running, if any. Clean and optimize
-    /// never run at the same time.
+    /// Every streamed run. Only one runs at a time: two Mole commands
+    /// working on the same Mac at once would race each other.
+    var sessions: [CommandSession] {
+        [clean, optimize, purge, installer, slim, external, apps.preview]
+    }
+
+    /// The streamed run in progress, if any.
+    var busySession: CommandSession? {
+        sessions.first(where: \.isRunning)
+    }
+
+    /// The command currently running, if any, as "mo …" names it.
     var busyCommand: String? {
-        if clean.isRunning { return "clean" }
-        if optimize.isRunning { return "optimize" }
-        return nil
+        busySession?.label
     }
 
     func refreshVersion() async {
@@ -157,8 +174,8 @@ final class AppModel {
     }
 
     func stopEverything() {
-        clean.stop()
-        optimize.stop()
+        for session in sessions { session.stop() }
+        apps.cancel()
         analyze.cancel()
         status.stop()
     }

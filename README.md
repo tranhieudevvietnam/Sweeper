@@ -13,6 +13,13 @@ Unofficial, and not affiliated with the Mole project; it is named Sweeper becaus
 | Optimize | `mo optimize --dry-run`, then `mo optimize` | What each maintenance task would do, then the real run |
 | Analyze | `mo analyze --json [path]` | Machine overview or any folder, sorted by size; double-click to look inside, Reveal in Finder. Read-only |
 | History | `mo history --json` | Past sessions and every removed path |
+| Apps | `mo uninstall --list`, `mo uninstall --dry-run <apps>` | Every app with its size and source, least used first; pick apps to see each file Mole would move to the Trash, what it only lists for review and the personal data it keeps. The uninstall itself opens in Terminal, where Mole asks first |
+| Projects | `mo purge --dry-run`, then `mo purge --yes` | Build and dependency folders (`node_modules`, `target`, `.venv`…) in projects you have not worked on lately; Remove All asks for confirmation first and skips iCloud-synced folders. Choosing folders and setting where Mole looks open in Terminal |
+| Installers | `mo installer --dry-run` | Disk images, packages and zipped installers you can delete, up to 50 of them; choosing and removing them opens in Terminal |
+| Slim Apps | `mo slim --dry-run` | Apps that still carry Intel code and how much removing it saves; slimming opens in Terminal |
+| External Drives | `mo clean --external <drive> --dry-run`, then without `--dry-run` | `.DS_Store`, `._` and `.TemporaryItems` files on a USB or Thunderbolt drive; Clean Drive asks for confirmation first |
+
+Settings also shows whether Touch ID works for `sudo` (`mo touchid status`) and turns it on or off in Terminal.
 
 The **Mole** menu and each screen's **Terminal** button open Terminal for the interactive parts: full clean with system caches, whitelist editors, `mo uninstall`, `mo purge` and `mo update`.
 
@@ -80,6 +87,8 @@ open -n -W -g --env SWEEPER_SNAPSHOT_DIR=/tmp/sweeper-snaps build/Sweeper.app
 ```
 
 Add `--env SWEEPER_SNAPSHOT_ONLY=status` or `=clean` to stop after the Status or Clean screens, or `=menubar` with `--args -showInMenuBar YES` to draw the menu bar label, its panel and Settings and check that closing and reopening the window works (the argument turns the item on for that launch only), `--env SWEEPER_SNAPSHOT_HEIGHT=1200` for a taller window (macOS caps it at the screen; Status is also captured scrolled to the bottom), and `--env SWEEPER_SNAPSHOT_DUMP=1` to print the window's view tree with each capture.
+
+`=tools` draws Apps, Projects, Installers, Slim Apps and External Drives from saved output and sample drives, so it lists no real apps, scans no project or Downloads folder and needs no drive plugged in. Each capture also logs the window frame to `snapshot.log`.
 
 `=idle` with `--args -showInMenuBar YES` measures what Sweeper costs while it lives in the menu bar: it closes the window, writes to `snapshot.log` its own CPU time over `SWEEPER_IDLE_SECONDS` (default 60), the status updates in that time and the time spent drawing the item, then reopens the window and captures it (the "Updated" time should be the newest update). mo's own time is not counted. A debug build is unoptimized; for numbers close to a release, build with `xcrun swift build -c release -Xswiftc -DDEBUG` and put that binary in a debug bundle.
 

@@ -8,12 +8,23 @@ struct Report: Equatable {
     var sections: [ReportSection] = []
     var summary: [String] = []
 
-    /// "Potential space: 16.20GB · 209 items" or "Removed: 3.1GB · 40 items".
+    /// The summary lines that carry the amount, and whether it was removed
+    /// or only could be: clean and optimize print "Potential space: 16.20GB
+    /// · 209 items" or "Removed: 3.1GB · 40 items"; purge prints "Would free
+    /// approximately: 4.7MB | Items: 2 | Free: 346.18GB" or "Estimated space
+    /// freed: …".
+    static let amountPrefixes: [(prefix: String, removed: Bool)] = [
+        ("Potential space:", false), ("Would free approximately:", false),
+        ("Removed:", true), ("Estimated space freed:", true),
+    ]
+
     var headlineAmount: (label: String, value: String)? {
         for line in summary {
-            for prefix in ["Potential space:", "Removed:"] where line.hasPrefix(prefix) {
-                let value = line.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
-                return (String(prefix.dropLast()), value)
+            for (prefix, removed) in Self.amountPrefixes where line.hasPrefix(prefix) {
+                var value = line.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
+                // Purge's "| Items: 2 | Free: …" reads better with Mole's usual dot.
+                value = value.replacingOccurrences(of: " | ", with: " · ")
+                return (removed ? "Removed" : "Potential", value)
             }
         }
         return nil
@@ -68,7 +79,7 @@ enum ReportParser {
     ]
 
     /// Lines Mole prints as a banner rather than as a section.
-    private static let titleLines: Set<String> = ["Clean Your Mac", "Optimize"]
+    private static let titleLines: Set<String> = ["Clean Your Mac", "Optimize", "Clean External Volume"]
 
     static func parse(_ lines: [String]) -> Report {
         var report = Report()
@@ -159,6 +170,15 @@ enum ReportParser {
         }
         settlePendingTitle(hasRow: false)
         return report
+    }
+
+    /// One line as a row: Mole's leading icon gives the kind, and a line
+    /// without one is information.
+    static func row(_ trimmed: String, id: Int) -> ReportRow {
+        if let first = trimmed.first, let kind = icons[first], trimmed.count > 1, trimmed.dropFirst().first == " " {
+            return makeRow(id: id, kind: kind, text: trimmed.dropFirst().trimmingCharacters(in: .whitespaces))
+        }
+        return ReportRow(id: id, kind: .info, label: trimmed)
     }
 
     private static func makeRow(id: Int, kind: ReportRow.Kind, text: String) -> ReportRow {

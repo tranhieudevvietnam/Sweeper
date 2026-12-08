@@ -66,6 +66,10 @@ enum DebugSnapshots {
             await runIdle(model: model, dir: dir)
             return
         }
+        if ProcessInfo.processInfo.environment["SWEEPER_SNAPSHOT_ONLY"] == "tools" {
+            await runTools(model: model, dir: dir)
+            return
+        }
 
         model.selectedPane = .status
         // A full collection (processes, sensors), then a few stream updates so
@@ -104,6 +108,63 @@ enum DebugSnapshots {
         await waitUntil(timeout: 20) { model.history.response != nil }
         await pause(1)
         await capture("history", dir: dir)
+    }
+
+    /// The drives the External Drives screen lists during the tools pass,
+    /// instead of whatever is plugged in.
+    static var sampleVolumes: [ExternalVolume]? {
+        guard ProcessInfo.processInfo.environment["SWEEPER_SNAPSHOT_ONLY"] == "tools" else { return nil }
+        return [ExternalVolume(path: "/Volumes/Backup Drive", name: "Backup Drive", capacity: 2_000_398_934_016),
+                ExternalVolume(path: "/Volumes/CAMERA", name: "CAMERA", capacity: 63_864_569_856)]
+    }
+
+    /// Apps, Projects, Installers, Slim Apps and External Drives, from saved
+    /// output only: a real uninstall list, purge or installer scan reads the
+    /// user's folders and may make macOS ask for access.
+    private static func runTools(model: AppModel, dir: URL) async {
+        // Each capture also logs the window frame, which grows when a pane
+        // asks for more width than the window has.
+        func shot(_ name: String) async {
+            await capture(name, dir: dir)
+            if let window = mainWindow {
+                log("\(name): window \(window.frame.integral), content fits \(window.contentView?.fittingSize ?? .zero)")
+            }
+        }
+        do {
+            model.apps.showSample(try InstalledApp.decodeList(Data(Samples.apps.utf8)))
+        } catch {
+            log("apps sample did not decode: \(error)")
+        }
+        model.selectedPane = .apps
+        await pause(1.5)
+        await shot("apps")
+        model.apps.showSamplePreview(names: ["Retro Arcade", "markdown-pad"], lines: Samples.uninstallPlan.components(separatedBy: "\n"))
+        await pause(1)
+        await shot("apps-plan")
+
+        model.selectedPane = .purge
+        await pause(1)
+        await shot("purge-idle")
+        model.purge.showSample(Samples.purge.components(separatedBy: "\n"), finished: true)
+        await pause(1)
+        await shot("purge-preview")
+
+        model.selectedPane = .installer
+        model.installer.showSample(Samples.installer.components(separatedBy: "\n"), finished: true)
+        await pause(1)
+        await shot("installer-preview")
+
+        model.selectedPane = .slim
+        model.slim.showSample(Samples.slim.components(separatedBy: "\n"), finished: true)
+        await pause(1)
+        await shot("slim-preview")
+
+        model.selectedPane = .external
+        await pause(1)
+        await shot("external-idle")
+        model.external.showSample(Samples.external.components(separatedBy: "\n"), finished: true)
+        await pause(1)
+        await shot("external-preview")
     }
 
     /// Renders the window's layer tree. `cacheDisplay` misses SwiftUI content
@@ -525,6 +586,104 @@ private enum Samples {
     Would apply 2 optimizations
     Run without --dry-run to apply these changes
     ======================================================================
+    """
+
+    /// `mo uninstall --list` without a terminal; made-up apps.
+    static let apps = """
+    [
+      {"name": "Retro Arcade", "bundle_id": "com.example.retroarcade", "source": "App", "uninstall_name": "Retro Arcade", "path": "/Applications/Retro Arcade.app", "size": "1.24GB"},
+      {"name": "Photo Slicer", "bundle_id": "com.example.photoslicer", "source": "App", "uninstall_name": "Photo Slicer", "path": "/Applications/Photo Slicer.app", "size": "412.6MB"},
+      {"name": "Markdown Pad", "bundle_id": "com.example.markdownpad", "source": "Homebrew", "uninstall_name": "markdown-pad", "path": "/Applications/Markdown Pad.app", "size": "182.5MB"},
+      {"name": "Weather Dock", "bundle_id": "com.example.weatherdock", "source": "App", "uninstall_name": "Weather Dock", "path": "/Applications/Weather Dock.app", "size": "36.8MB"},
+      {"name": "Steam Game", "bundle_id": "com.example.steamgame", "source": "App", "uninstall_name": "Steam Game", "path": "/Users/me/Applications/Steam Game.app", "size": "N/A (Steam-managed)"},
+      {"name": "Code Editor", "bundle_id": "com.example.codeeditor", "source": "Homebrew", "uninstall_name": "code-editor", "path": "/Applications/Code Editor.app", "size": "968.3MB"},
+      {"name": "Clipboard Kit", "bundle_id": "com.example.clipboardkit", "source": "App", "uninstall_name": "Clipboard Kit", "path": "/Applications/Clipboard Kit.app", "size": "18.1MB"}
+    ]
+    """
+
+    static let uninstallPlan = """
+
+    ○ DRY RUN MODE, preview only, no deletions
+    ◎ Matched 2 apps
+    1. Retro Arcade  |  Last: 2 years ago
+    2. Markdown Pad  |  Last: 8 months ago
+
+    Files to be removed:
+
+    ◎ Retro Arcade , 1.24GB
+      ✓ /Applications/Retro Arcade.app , 1.20GB
+      ✓ ~/Library/Caches/com.example.retroarcade , 38.2MB
+      ✓ ~/Library/Preferences/com.example.retroarcade.plist , 4KB
+      ✓ ~/Library/Saved Application State/com.example.retroarcade.savedState , 12KB
+      ◎ Review only: ~/Library/Application Support/Arcade Shared
+
+    ◎ Markdown Pad [Brew] , 182.5MB
+      ✓ /Applications/Markdown Pad.app , 180.1MB
+      ✓ ~/Library/Logs/Markdown Pad , 2.4MB
+
+    Personal data kept:
+      ⊙ ~/Library/Application Support/Retro Arcade
+      ⊙ ~/Library/Containers/com.example.markdownpad
+
+    Dry run complete, no changes made
+    """
+
+    static let purge = """
+
+    Purge Project Artifacts
+
+    ○ DRY RUN MODE, preview only, no deletions
+
+    ✓ [DRY RUN] ~/Projects/rust-cli/target, 1.84GB
+    ✓ [DRY RUN] ~/Projects/web-shop/node_modules, 612.4MB
+    ✓ [DRY RUN] ~/Projects/ml-sandbox/.venv, 488.9MB
+    ✓ [DRY RUN] [cloud] ~/Library/Mobile Documents/com~apple~CloudDocs/notes-app/node_modules, 214.0MB
+    ✓ [DRY RUN] ~/Projects/old-site/dist, 12.3MB
+
+    ======================================================================
+    Dry run complete - no changes made
+    Would free approximately: 3.17GB | Items: 5 | Free: 346.18GB
+    ======================================================================
+
+    """
+
+    /// One page of the installer menu, as Mole draws it without a terminal.
+    static let installer = """
+    ○ DRY RUN MODE, preview only, no deletions
+    Select Installers to Remove - 4 found
+    ➤ ○ Retro-Arcade-2.3.dmg                     1.24GB | Downloads
+      ○ PhotoSlicer_4.1.zip                      310.2MB | Desktop
+      ○ MarkdownPad-Setup.pkg                    96.4MB | Downloads
+      ○ printer-driver-2025.pkg                  42.0MB | Downloads
+    ↑↓ Navigate  |  Space Select  |  Enter Confirm  |  Q Quit
+    """
+
+    static let slim = """
+
+    ○ DRY RUN MODE, preview only, no deletions
+
+      Code Editor                 232.8MB
+      Photo Slicer                 98.1MB
+      Clipboard Kit                 6.4MB
+
+    3 apps, 337.3MB of Intel code
+    """
+
+    static let external = """
+
+    Clean External Volume
+    /Volumes/Backup Drive
+
+    Dry Run Mode, Preview only, no deletions
+
+    ➤ External volume
+      ○ External volume cleanup · Backup Drive, 9.6MB dry
+
+    ======================================================================
+    Dry run complete - no changes made
+    Potential space: 9.6MB · 1204 items
+    ======================================================================
+
     """
 }
 #endif

@@ -251,9 +251,67 @@ struct SettingsView: View {
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            TouchIDSettingsSection()
             UpdateSettingsSection()
         }
         .formStyle(.grouped)
         .frame(width: 460)
+    }
+}
+
+/// Settings > Touch ID: `mo touchid status`, and turning it on or off in
+/// Terminal, since that edits /etc/pam.d with your password.
+private struct TouchIDSettingsSection: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let touchID = model.touchID
+        Section {
+            LabeledContent("Touch ID for sudo") {
+                switch touchID.state {
+                case .unknown:
+                    if touchID.isLoading { ProgressView().controlSize(.small) } else { Text("Unknown") }
+                case .enabled:
+                    Label("On", systemImage: "touchid").foregroundStyle(.green)
+                case .disabled:
+                    Text("Off").foregroundStyle(.secondary)
+                case let .failed(message):
+                    Text(message)
+                        .foregroundStyle(.orange)
+                        .lineLimit(2)
+                        .help(message)
+                }
+            }
+            HStack {
+                Spacer()
+                Button("Check Again") { refresh() }
+                    .disabled(model.cli == nil || touchID.isLoading)
+                Button(touchID.state == .enabled ? "Turn Off in Terminal…" : "Turn On in Terminal…") {
+                    model.openInTerminal(["touchid", touchID.state == .enabled ? "disable" : "enable"])
+                }
+                .disabled(model.cli == nil || touchID.state == .unknown)
+            }
+        } header: {
+            Text("Touch ID")
+        } footer: {
+            Text("Lets sudo in Terminal, including Mole's admin steps, accept your fingerprint instead of your password. Turning it on or off changes /etc/pam.d, so it runs in Terminal and asks for your password once.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .task { refresh() }
+        // Coming back from Terminal: show what the change did.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refresh()
+        }
+    }
+
+    private func refresh() {
+        #if DEBUG
+        if DebugSnapshots.skipsMole { return }
+        #endif
+        guard let cli = model.cli, !model.touchID.isLoading else { return }
+        Task { await model.touchID.refresh(cli: cli) }
     }
 }

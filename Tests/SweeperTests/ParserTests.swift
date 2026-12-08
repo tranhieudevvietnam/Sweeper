@@ -78,7 +78,7 @@ Run without --dry-run to apply these changes
     #expect(report.sections[2].rows[0].kind == .review)
     #expect(report.sections[2].rows[0].detail == "14.27GB · ~/.gradle/caches")
 
-    #expect(report.headlineAmount?.label == "Potential space")
+    #expect(report.headlineAmount?.label == "Potential")
     #expect(report.headlineAmount?.value == "16.20GB · 209 items")
     #expect(report.detailedListPath == "/Users/me/.config/mole/clean-list.txt")
     #expect(report.summary.first == "Dry run complete - no changes made")

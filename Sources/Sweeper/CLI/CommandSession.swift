@@ -15,6 +15,9 @@ final class CommandSession {
     }
 
     let command: String
+    /// How Sweeper names this run when another one has to wait for it
+    /// ("clean --external" for the drive cleaner, which is also `clean`).
+    let label: String
     private(set) var phase: Phase = .idle
     private(set) var lines: [String] = []
     private(set) var report = Report()
@@ -24,8 +27,9 @@ final class CommandSession {
     private var handle: ProcessHandle?
     private var stopRequested = false
 
-    init(command: String) {
+    init(command: String, label: String? = nil) {
         self.command = command
+        self.label = label ?? command
     }
 
     var isRunning: Bool {
@@ -41,7 +45,7 @@ final class CommandSession {
         return report.sections.last?.title
     }
 
-    func start(cli: MoleCLI, extraArguments: [String], preview: Bool) {
+    func start(cli: MoleCLI, extraArguments: [String], preview: Bool, environment extraEnvironment: [String: String] = [:]) {
         guard !isRunning else { return }
         lines = []
         report = Report()
@@ -60,7 +64,7 @@ final class CommandSession {
             let process = try ProcessRunner.spawn(
                 executable: cli.executable,
                 arguments: arguments,
-                environment: cli.environment,
+                environment: cli.environment.merging(extraEnvironment) { _, extra in extra },
                 mergeStderr: true,
                 // DispatchQueue.main keeps chunks in arrival order, and the
                 // exit callback runs only after the output has drained.
