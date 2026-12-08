@@ -1,0 +1,374 @@
+#if DEBUG
+import AppKit
+import Foundation
+import SwiftUI
+
+/// Debug builds only: when SWEEPER_SNAPSHOT_DIR is set, walk every pane,
+/// save a PNG of the window for each and quit. The app draws its own window,
+/// so no Screen Recording permission is needed.
+///
+/// Clean and Optimize show saved sample output instead of starting mo: a
+/// real preview reads Desktop, Documents and Downloads, which makes macOS ask
+/// the user for access, and it adds a row to their Mole history. Analyze
+/// scans SWEEPER_SNAPSHOT_ANALYZE, or /Applications, which needs no grant.
+@MainActor
+enum DebugSnapshots {
+    /// Starts the pass when SWEEPER_SNAPSHOT_DIR is set; true if it did.
+    static func runIfRequested(model: AppModel) -> Bool {
+        guard let dir = ProcessInfo.processInfo.environment["SWEEPER_SNAPSHOT_DIR"], !dir.isEmpty else { return false }
+        let analyzePath = ProcessInfo.processInfo.environment["SWEEPER_SNAPSHOT_ANALYZE"] ?? "/Applications"
+        Task { @MainActor in
+            await run(model: model, dir: URL(fileURLWithPath: dir), analyzePath: analyzePath)
+            NSApp.terminate(nil)
+        }
+        return true
+    }
+
+    private static func run(model: AppModel, dir: URL, analyzePath: String) async {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        guard let cli = model.cli else {
+            await pause(2)
+            await capture("missing", dir: dir)
+            return
+        }
+
+        // SWEEPER_SNAPSHOT_HEIGHT makes the window taller, to see a whole pane.
+        if let height = ProcessInfo.processInfo.environment["SWEEPER_SNAPSHOT_HEIGHT"].flatMap(Double.init),
+           let window = mainWindow {
+            var frame = window.frame
+            frame.origin.y += frame.height - height
+            frame.size.height = height
+            window.setFrame(frame, display: true)
+        }
+
+        if ProcessInfo.processInfo.environment["SWEEPER_SNAPSHOT_ONLY"] == "menubar" {
+            await runMenuBar(model: model, dir: dir)
+            return
+        }
+
+        model.selectedPane = .status
+        // A full collection (processes, sensors), then a few stream updates so
+        // the network history and disk I/O have values.
+        await waitUntil(timeout: 20) { model.status.snapshot.map { !$0.isPartial } ?? false }
+        await waitUntil(timeout: 12) { (model.status.current?.rxHistory.count ?? 0) >= 5 }
+        await pause(1)
+        await capture("status", dir: dir)
+        if scrollToBottom() { await capture("status-bottom", dir: dir) }
+        if ProcessInfo.processInfo.environment["SWEEPER_SNAPSHOT_ONLY"] == "status" { return }
+
+        model.selectedPane = .clean
+        await pause(1)
+        await capture("clean-idle", dir: dir)
+        let clean = Samples.clean.components(separatedBy: "\n")
+        model.clean.showSample(Array(clean.prefix(18)), finished: false)
+        await capture("clean-running", dir: dir)
+        model.clean.showSample(clean, finished: true)
+        await capture("clean-preview", dir: dir)
+        if ProcessInfo.processInfo.environment["SWEEPER_SNAPSHOT_ONLY"] == "clean" { return }
+
+        model.selectedPane = .optimize
+        model.optimize.showSample(Samples.optimize.components(separatedBy: "\n"), finished: true)
+        await capture("optimize-preview", dir: dir)
+
+        model.selectedPane = .analyze
+        model.analyze.open(analyzePath, cli: cli)
+        await pause(2)
+        await capture("analyze-scanning", dir: dir)
+        await waitUntil(timeout: 300) { !model.analyze.isScanning }
+        await pause(1)
+        await capture("analyze", dir: dir)
+        log("analyze finished: error=\(model.analyze.error ?? "none") entries=\(model.analyze.result?.entries?.count ?? -1)")
+
+        model.selectedPane = .history
+        await waitUntil(timeout: 20) { model.history.response != nil }
+        await pause(1)
+        await capture("history", dir: dir)
+    }
+
+    /// Renders the window's layer tree. `cacheDisplay` misses SwiftUI content
+    /// that lives in layer contents rather than in draw(_:). Vibrancy does not
+    /// render this way, so the background is filled first.
+    /// The menu bar item, its panel and Settings, then the window lifecycle:
+    /// closing the window must leave Sweeper running without a Dock icon,
+    /// and "Open Sweeper" must bring the window back. Run it with
+    /// `--args -showInMenuBar YES`, which turns the item on for this launch
+    /// only (nothing is saved).
+    private static func runMenuBar(model: AppModel, dir: URL) async {
+        await waitUntil(timeout: 20) { model.status.current.map { !$0.snapshot.isPartial } ?? false }
+        await pause(1.5)
+        for window in NSApp.windows {
+            log("window \(type(of: window)) number=\(window.windowNumber) frame=\(window.frame.integral) id=\(window.identifier?.rawValue ?? "-") panel=\(window is NSPanel) canBecomeMain=\(window.canBecomeMain) visible=\(window.isVisible)")
+        }
+
+        let snapshot = model.status.current?.snapshot
+        let label = MenuBarLabel.image(cpu: snapshot?.cpu?.usage, memory: snapshot?.memory?.usedPercent)
+        writeLabel(label, name: "menubar-label-light", background: .white, ink: .black, dir: dir)
+        writeLabel(label, name: "menubar-label-dark", background: NSColor(white: 0.17, alpha: 1), ink: .white, dir: dir)
+
+        // macOS 27 draws menu bar items outside the app, so the item itself
+        // cannot be captured here; the label image above is what it shows.
+        for (name, view) in [("menubar-panel", AnyView(MenuBarPanel().environment(model))),
+                             ("settings", AnyView(SettingsView().environment(model)))] {
+            let host = NSHostingView(rootView: view)
+            let window = NSWindow(contentRect: NSRect(x: 120, y: 120, width: 320, height: 300),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.setContentSize(host.fittingSize)
+            await capture(name, dir: dir, window: window)
+            window.close()
+        }
+
+        // Lifecycle: close the main window.
+        mainWindow?.performClose(nil)
+        await pause(2)
+        log("after close: policy=\(NSApp.activationPolicy() == .accessory ? "accessory" : "regular") mainVisible=\(mainWindow?.isVisible ?? false) streaming=\(model.status.isStreaming)")
+
+        // Opening Sweeper again (Finder, Spotlight) sends a reopen event.
+        let reopen = NSAppleEventDescriptor(eventClass: AEEventClass(kCoreEventClass),
+                                            eventID: AEEventID(kAEReopenApplication),
+                                            targetDescriptor: .currentProcess(),
+                                            returnID: AEReturnID(kAutoGenerateReturnID),
+                                            transactionID: AETransactionID(kAnyTransactionID))
+        _ = try? reopen.sendEvent(options: .noReply, timeout: 5)
+        await pause(2)
+        log("after reopen: policy=\(NSApp.activationPolicy() == .regular ? "regular" : "accessory") mainVisible=\(mainWindow?.isVisible ?? false)")
+
+        // Close again, then what "Open Sweeper" in the panel does.
+        mainWindow?.performClose(nil)
+        await pause(2)
+        log("closed again: policy=\(NSApp.activationPolicy() == .accessory ? "accessory" : "regular") mainVisible=\(mainWindow?.isVisible ?? false)")
+        model.showMainWindow()
+        await pause(2)
+        log("after Open Sweeper: policy=\(NSApp.activationPolicy() == .regular ? "regular" : "accessory") mainVisible=\(mainWindow?.isVisible ?? false)")
+    }
+
+    private static func writeLabel(_ label: NSImage, name: String, background: NSColor, ink: NSColor, dir: URL) {
+        let size = NSSize(width: label.size.width + 16, height: 24)
+        let image = NSImage(size: size, flipped: false) { rect in
+            background.setFill()
+            rect.fill()
+            let inked = NSImage(size: label.size, flipped: false) { inner in
+                label.draw(in: inner)
+                ink.set()
+                inner.fill(using: .sourceAtop)
+                return true
+            }
+            inked.draw(in: NSRect(x: 8, y: (size.height - label.size.height) / 2,
+                                  width: label.size.width, height: label.size.height))
+            return true
+        }
+        guard let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+              let cg = rep.cgImage else { return }
+        write(cg, name: name, dir: dir, method: "label")
+    }
+
+    /// Scrolls the pane's tallest scroll view to its end, for a second look
+    /// at a pane longer than the screen. False when nothing scrolls.
+    private static func scrollToBottom() -> Bool {
+        guard let root = mainWindow?.contentView else { return false }
+        var best: NSScrollView?
+        var queue: [NSView] = [root]
+        while !queue.isEmpty {
+            let view = queue.removeFirst()
+            if let scroll = view as? NSScrollView, let doc = scroll.documentView,
+               doc.frame.height > scroll.contentView.bounds.height + 1,
+               doc.frame.height > (best?.documentView?.frame.height ?? 0) {
+                best = scroll
+            }
+            queue.append(contentsOf: view.subviews)
+        }
+        guard let scroll = best, let doc = scroll.documentView else { return false }
+        let y = doc.isFlipped ? doc.frame.height - scroll.contentView.bounds.height : 0
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        return true
+    }
+
+    private static func capture(_ name: String, dir: URL, window: NSWindow? = nil) async {
+        guard let window = window ?? mainWindow,
+              let frameView = window.contentView?.superview else {
+            log("capture \(name): no window")
+            return
+        }
+        // A covered window may not redraw its layers, so bring it forward
+        // without activating the app: keystrokes keep going where they were.
+        window.orderFrontRegardless()
+        frameView.needsDisplay = true
+        await pause(0.8)
+        frameView.layoutSubtreeIfNeeded()
+        frameView.displayIfNeeded()
+        CATransaction.flush()
+        if ProcessInfo.processInfo.environment["SWEEPER_SNAPSHOT_DUMP"] != nil {
+            var usage = rusage()
+            getrusage(RUSAGE_SELF, &usage)
+            log("cpu at \(name): \(Double(usage.ru_utime.tv_sec) + Double(usage.ru_utime.tv_usec) / 1e6)s")
+            dump(frameView, depth: 0)
+        }
+
+        // First choice: ask the window server for this window's pixels, which
+        // is what is really on screen. An app may read its own windows.
+        // Menu bar item windows carry numbers that are not window server ids.
+        if let create = windowImage, let windowID = CGWindowID(exactly: window.windowNumber),
+           let unmanaged = create(
+               .null,
+               CGWindowListOption.optionIncludingWindow.rawValue,
+               windowID,
+               CGWindowImageOption([.boundsIgnoreFraming, .bestResolution]).rawValue
+           ) {
+            let image = unmanaged.takeRetainedValue()
+            if image.width > 1 {
+                write(image, name: name, dir: dir, method: "window server")
+                return
+            }
+        }
+
+        // Fallback: render the layer tree (misses some SwiftUI layers).
+        guard let layer = frameView.layer else {
+            log("capture \(name): window has no layer")
+            return
+        }
+        let scale = window.backingScaleFactor
+        let size = frameView.bounds.size
+        guard let context = CGContext(
+            data: nil,
+            width: Int(size.width * scale),
+            height: Int(size.height * scale),
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return }
+        context.scaleBy(x: scale, y: scale)
+        context.setFillColor(window.effectiveAppearance.name == .darkAqua
+            ? CGColor(gray: 0.16, alpha: 1) : CGColor(gray: 0.96, alpha: 1))
+        context.fill(CGRect(origin: .zero, size: size))
+        layer.render(in: context)
+        guard let image = context.makeImage() else { return }
+        write(image, name: name, dir: dir, method: "layer render")
+    }
+
+    private static func dump(_ view: NSView, depth: Int) {
+        guard depth < 14 else { return }
+        let name = String(describing: type(of: view))
+        log(String(repeating: "  ", count: depth) + "\(name.prefix(70)) \(view.frame.integral) hidden=\(view.isHidden) alpha=\(view.alphaValue)")
+        for sub in view.subviews { dump(sub, depth: depth + 1) }
+    }
+
+    private static func write(_ image: CGImage, name: String, dir: URL, method: String) {
+        let rep = NSBitmapImageRep(cgImage: image)
+        if let data = rep.representation(using: .png, properties: [:]) {
+            try? data.write(to: dir.appendingPathComponent("\(name).png"))
+            log("capture \(name): ok (\(method))")
+        }
+    }
+
+    /// CGWindowListCreateImage is unavailable to Swift in the current SDK,
+    /// so it is looked up at run time. Debug builds only.
+    private typealias CreateWindowImage = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+    private static let windowImage: CreateWindowImage? = {
+        guard let handle = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_NOW),
+              let symbol = dlsym(handle, "CGWindowListCreateImage") else { return nil }
+        return unsafeBitCast(symbol, to: CreateWindowImage.self)
+    }()
+
+    /// The Sweeper window: not the menu bar item, its panel or Settings.
+    private static var mainWindow: NSWindow? {
+        NSApp.windows.first { $0.contentView != nil && !($0 is NSPanel) && $0.canBecomeMain && $0.identifier?.rawValue.hasPrefix("main") == true }
+            ?? NSApp.windows.first { $0.contentView != nil && !($0 is NSPanel) && $0.canBecomeMain }
+    }
+
+    private static func log(_ message: String) {
+        FileHandle.standardError.write(Data("[snapshot] \(message)\n".utf8))
+    }
+
+    private static func pause(_ seconds: Double) async {
+        try? await Task.sleep(for: .seconds(seconds))
+    }
+
+    private static func waitUntil(timeout: Double, _ condition: () -> Bool) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() && Date() < deadline {
+            await pause(0.5)
+        }
+    }
+}
+
+/// The shape `mo clean --dry-run` and `mo optimize --dry-run` print without
+/// a terminal (Mole 1.70.0). Sizes and names are made up.
+private enum Samples {
+    static let clean = """
+
+    Clean Your Mac
+
+    Dry Run Mode, Preview only, no deletions
+
+    ◎ System caches need sudo, run sudo -v && mo clean --dry-run for full preview
+
+    ⚙ Apple Silicon | Free space: 362.27GB
+
+    ➤ User essentials
+      ○ User app cache · 27 items, 729.6MB dry
+      ○ User app logs · 12 items, 48.2MB dry
+      ◎ Trash · skipped, grant Full Disk Access to your terminal
+
+    ➤ Browsers
+      ○ Chrome cache · 3 items, 1.1GB dry
+      ○ Safari cache · 2 items, 214.0MB dry
+
+    ➤ Cloud & Office
+      ✓ Nothing to clean
+
+    ➤ Developer tools
+      ○ Xcode DerivedData · 14 items, 6.4GB dry
+      ○ npm cache · 1 item, 812.5MB dry
+      ○ Homebrew cache · 9 items, 640.0MB dry
+
+    ➤ Applications
+      ○ Slack cache · 4 items, 380.2MB dry
+      ✓ Nothing else to clean
+
+    ➤ Large files
+      ⊙ Gradle caches · 14.27GB · ~/.gradle/caches
+        Review it yourself; Mole does not remove it automatically
+
+
+    ======================================================================
+    Dry run complete - no changes made
+    Potential space: 16.20GB · 209 items
+    Detailed file list: /Users/me/.config/mole/clean-list.txt
+    ======================================================================
+
+    """
+
+    static let optimize = """
+    Optimize
+    ○ DRY RUN MODE, No files will be modified
+
+    ⚙ System  26/32 GB RAM | 562/926 GB Disk | Uptime 0d
+
+    Performance diagnosis
+      ◎ Memory pressure: swap 2.92GB of 3.22GB used (90%), 36% free
+        dart                        4.33GB
+        java                        845.0MB
+
+    ➤ DNS cache
+      ○ Would flush DNS cache
+
+    ➤ LaunchServices
+      ○ Would rebuild LaunchServices database
+
+    ➤ Shared File Lists
+      - Shared file lists not readable (check directory permissions and Full Disk Access)
+
+    ➤ Login Items
+      ◎ Failed to inspect login items
+
+    ======================================================================
+    Dry Run Complete, No Changes Made
+    Would apply 2 optimizations
+    Run without --dry-run to apply these changes
+    ======================================================================
+    """
+}
+#endif
