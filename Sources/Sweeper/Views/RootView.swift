@@ -79,6 +79,12 @@ struct RootView: View {
                     .font(.caption.weight(.semibold))
                     .padding(.bottom, 6)
                 }
+                if let version = AppVersion.current {
+                    Text("Sweeper \(version.description)")
+                        .font(.caption.weight(.semibold))
+                        .help(AppVersion.currentBuild.map { "Version \(version.description), build \($0)" } ?? "")
+                        .padding(.bottom, 4)
+                }
                 Text(model.version.map { "mo \($0)" } ?? "mo")
                     .font(.caption.weight(.semibold))
                 Text(cli.isBundled ? "Included with Sweeper" : Format.shortPath(cli.executable))
