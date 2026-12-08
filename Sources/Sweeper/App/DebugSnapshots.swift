@@ -13,6 +13,13 @@ import SwiftUI
 /// scans SWEEPER_SNAPSHOT_ANALYZE, or /Applications, which needs no grant.
 @MainActor
 enum DebugSnapshots {
+    /// The update passes need no mo, and should not touch what it reaches.
+    static var skipsMole: Bool {
+        let environment = ProcessInfo.processInfo.environment
+        guard let dir = environment["SWEEPER_SNAPSHOT_DIR"], !dir.isEmpty else { return false }
+        return ["update", "relaunched"].contains(environment["SWEEPER_SNAPSHOT_ONLY"] ?? "")
+    }
+
     /// Starts the pass when SWEEPER_SNAPSHOT_DIR is set; true if it did.
     static func runIfRequested(model: AppModel) -> Bool {
         guard let dir = ProcessInfo.processInfo.environment["SWEEPER_SNAPSHOT_DIR"], !dir.isEmpty else { return false }
@@ -26,6 +33,16 @@ enum DebugSnapshots {
 
     private static func run(model: AppModel, dir: URL, analyzePath: String) async {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        switch ProcessInfo.processInfo.environment["SWEEPER_SNAPSHOT_ONLY"] {
+        case "update":
+            await runUpdate(model: model, dir: dir)
+            return
+        case "relaunched":
+            await runRelaunched()
+            return
+        default:
+            break
+        }
         guard let cli = model.cli else {
             await pause(2)
             await capture("missing", dir: dir)
@@ -141,6 +158,81 @@ enum DebugSnapshots {
         model.showMainWindow()
         await pause(2)
         log("after Open Sweeper: policy=\(NSApp.activationPolicy() == .regular ? "regular" : "accessory") mainVisible=\(mainWindow?.isVisible ?? false)")
+    }
+
+    /// The update window against SWEEPER_UPDATE_FEED (a saved feed, often a
+    /// file:// URL) or, without it, the build's GitHub repository. Also draws
+    /// the offer in the menu bar panel and Settings. With
+    /// SWEEPER_UPDATE_STATES=1 it draws every state of the window, and with
+    /// SWEEPER_UPDATE_INSTALL=1 it installs what it found: Sweeper quits, and
+    /// the new copy opens in the background in the `relaunched` pass, which
+    /// logs its version to snapshot.log. Run it on copies outside
+    /// Applications built with their own SWEEPER_BUNDLE_ID: the copy it
+    /// updates is replaced, and a copy sharing the real app's identifier
+    /// would share its settings and privacy grants.
+    private static func runUpdate(model: AppModel, dir: URL) async {
+        let updater = model.updater
+        let environment = ProcessInfo.processInfo.environment
+        log("update: version=\(updater.currentVersion?.description ?? "-") build=\(AppVersion.currentBuild ?? "-") feed=\(updater.feedURL?.absoluteString ?? "none") blocker=\(UpdateInstaller.blocker(for: Bundle.main.bundleURL) ?? "none")")
+        model.showUpdateWindow(activate: false)
+        await updater.check(userInitiated: true)
+        await pause(1)
+        log("update: phase=\(updater.phase) offered=\(updater.release?.tagName ?? "-")")
+        await capture("update-window", dir: dir, window: model.updateWindow)
+
+        for (name, view) in [("update-menubar-panel", AnyView(MenuBarPanel().environment(model))),
+                             ("update-settings", AnyView(SettingsView().environment(model)))] {
+            let host = NSHostingView(rootView: view)
+            let window = NSWindow(contentRect: NSRect(x: 120, y: 120, width: 320, height: 300),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.setContentSize(host.fittingSize)
+            await capture(name, dir: dir, window: window)
+            window.close()
+        }
+
+        if environment["SWEEPER_UPDATE_STATES"] == "1" {
+            let found = updater.phase
+            let release = updater.release
+            let states: [(String, UpdateModel.Phase)] = [
+                ("checking", .checking),
+                ("up-to-date", .upToDate),
+                ("downloading", .downloading(received: 8_493_465, total: 19_152_072)),
+                ("installing", .installing),
+                ("failed", .failed(title: "The update could not be installed",
+                                   message: "The download does not match the checksum GitHub reported for Sweeper-0.2.0.dmg, so it was not installed. Try again later.")),
+            ]
+            for (name, phase) in states {
+                updater.debugShow(phase, release: release)
+                await capture("update-state-\(name)", dir: dir, window: model.updateWindow)
+            }
+            updater.debugShow(found, release: release)
+        }
+
+        guard environment["SWEEPER_UPDATE_INSTALL"] == "1", updater.phase == .available else { return }
+        updater.install(app: model, relaunchArguments: [
+            "-g", "--env", "SWEEPER_SNAPSHOT_DIR=\(dir.path)", "--env", "SWEEPER_SNAPSHOT_ONLY=relaunched",
+        ])
+        await waitUntil(timeout: 180) {
+            switch updater.phase {
+            case .failed, .relaunching: return true
+            default: return false
+            }
+        }
+        // A successful install quits Sweeper before this point.
+        log("update: install ended in \(updater.phase)")
+        await capture("update-failed", dir: dir, window: model.updateWindow)
+    }
+
+    /// The copy an update opened: logs what it is and whether the replaced
+    /// copy is gone (the cleanup runs two seconds after launch).
+    private static func runRelaunched() async {
+        await pause(4)
+        let folder = Bundle.main.bundleURL.deletingLastPathComponent()
+        let leftovers = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
+            .filter { $0.hasPrefix(UpdateInstaller.leftoverPrefix) }
+        log("relaunched: version=\(AppVersion.current?.description ?? "-") build=\(AppVersion.currentBuild ?? "-") app=\(Bundle.main.bundleURL.lastPathComponent) leftovers=\(leftovers)")
     }
 
     private static func writeLabel(_ label: NSImage, name: String, background: NSColor, ink: NSColor, dir: URL) {
@@ -278,8 +370,20 @@ enum DebugSnapshots {
             ?? NSApp.windows.first { $0.contentView != nil && !($0 is NSPanel) && $0.canBecomeMain }
     }
 
+    /// To stderr and to snapshot.log in the snapshot folder, which is where a
+    /// copy opened by an update (with no terminal) leaves its lines.
     private static func log(_ message: String) {
-        FileHandle.standardError.write(Data("[snapshot] \(message)\n".utf8))
+        let line = Data("[snapshot] \(message)\n".utf8)
+        FileHandle.standardError.write(line)
+        guard let dir = ProcessInfo.processInfo.environment["SWEEPER_SNAPSHOT_DIR"], !dir.isEmpty else { return }
+        let file = URL(fileURLWithPath: dir).appendingPathComponent("snapshot.log")
+        if let handle = try? FileHandle(forWritingTo: file) {
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: line)
+            try? handle.close()
+        } else {
+            try? line.write(to: file)
+        }
     }
 
     private static func pause(_ seconds: Double) async {

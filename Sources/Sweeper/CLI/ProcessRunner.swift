@@ -152,6 +152,68 @@ enum ProcessRunner {
     }
 }
 
+extension ProcessRunner {
+    struct Capture: Sendable {
+        let stdout: Data
+        let stderr: String
+        let status: Int32
+    }
+
+    /// Runs a command to completion and returns its output. Cancelling the
+    /// Task interrupts it the way Ctrl-C would.
+    static func capture(executable: String, arguments: [String], environment: [String: String]) async throws -> Capture {
+        let output = CaptureBuffer()
+        let handle = ProcessHandle()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Capture, Error>) in
+                do {
+                    let process = try spawn(
+                        executable: executable,
+                        arguments: arguments,
+                        environment: environment,
+                        mergeStderr: false,
+                        onStdout: { output.appendOut($0) },
+                        onStderr: { output.appendErr($0) },
+                        onExit: { status in
+                            handle.markExited()
+                            continuation.resume(returning: output.result(status: status))
+                        }
+                    )
+                    handle.set(process)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        } onCancel: {
+            handle.interrupt()
+        }
+    }
+}
+
+/// Thread-safe accumulation of a command's output.
+final class CaptureBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var out = Data()
+    private var err = Data()
+
+    func appendOut(_ data: Data) {
+        lock.lock(); out.append(data); lock.unlock()
+    }
+
+    func appendErr(_ data: Data) {
+        lock.lock(); err.append(data); lock.unlock()
+    }
+
+    func result(status: Int32) -> ProcessRunner.Capture {
+        lock.lock(); defer { lock.unlock() }
+        return ProcessRunner.Capture(
+            stdout: out,
+            stderr: ANSI.strip(String(decoding: err, as: UTF8.self)),
+            status: status
+        )
+    }
+}
+
 /// Splits a byte stream into text lines, tolerating partial UTF-8 sequences
 /// and carriage-return progress updates.
 final class LineSplitter: @unchecked Sendable {

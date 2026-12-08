@@ -86,6 +86,14 @@ struct MenuBarPanel: View {
                 ProgressView("Reading system status…")
                     .frame(maxWidth: .infinity)
             }
+            if let version = model.updater.availableVersion {
+                Button {
+                    model.showUpdateWindow()
+                } label: {
+                    Label("Sweeper \(version.description) is available", systemImage: "arrow.down.circle.fill")
+                }
+                .buttonStyle(.link)
+            }
             Divider()
             HStack {
                 Button("Open Sweeper") {
@@ -210,6 +218,8 @@ struct SettingsView: View {
         Form {
             Section {
                 Toggle("Show in menu bar", isOn: $model.showInMenuBar)
+            } header: {
+                Text("Menu bar")
             } footer: {
                 Text("Shows CPU and memory use in the menu bar; click it for a summary. Sweeper then keeps running after you close its window, so quit it from the menu bar item. Reading the status costs Mole about 1% of one CPU core.")
                     .font(.callout)
@@ -217,6 +227,7 @@ struct SettingsView: View {
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            UpdateSettingsSection()
         }
         .formStyle(.grouped)
         .frame(width: 460)

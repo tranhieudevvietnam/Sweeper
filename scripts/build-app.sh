@@ -8,13 +8,40 @@
 #   SWEEPER_UNIVERSAL=1    build for Apple silicon and Intel
 #   SWEEPER_SIGN_IDENTITY  certificate name or hash; "-" signs ad hoc
 #   SWEEPER_HARDENED=1     hardened runtime and secure timestamp (notarization)
+#   SWEEPER_VERSION        version to write instead of the VERSION file's
+#   SWEEPER_BUNDLE_ID      bundle identifier instead of local.sweeper.Sweeper;
+#                          test copies use their own, so they share no
+#                          settings or privacy grants with the real app
+#   SWEEPER_UPDATE_REPO    GitHub "owner/repo" the app checks for updates;
+#                          by default the origin remote's, when it is GitHub.
+#                          "none" builds an app that does not check.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG="${1:-release}"
 APP_NAME="Sweeper"
-BUNDLE_ID="local.sweeper.Sweeper"
-VERSION="0.1.0"
+BUNDLE_ID="${SWEEPER_BUNDLE_ID:-local.sweeper.Sweeper}"
+VERSION="${SWEEPER_VERSION:-$(tr -d '[:space:]' < "$ROOT/VERSION")}"
+if [[ ! "$VERSION" =~ ^[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.]+)?$ ]]; then
+    echo "VERSION must look like 1.2.3, not '$VERSION'" >&2
+    exit 1
+fi
+# The build number counts commits, so every pushed build has a larger one.
+BUILD_NUMBER="$(git -C "$ROOT" rev-list --count HEAD 2> /dev/null || echo 1)"
+UPDATE_REPO="${SWEEPER_UPDATE_REPO:-}"
+if [[ -z "$UPDATE_REPO" ]]; then
+    UPDATE_REPO="$(git -C "$ROOT" remote get-url origin 2> /dev/null |
+        sed -nE 's#^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$#\2#p' |
+        sed -E 's#\.git$##')"
+fi
+if [[ "$UPDATE_REPO" == "none" ]]; then
+    UPDATE_REPO=""
+fi
+UPDATE_REPO_PLIST=""
+if [[ -n "$UPDATE_REPO" ]]; then
+    UPDATE_REPO_PLIST="<key>SweeperUpdateRepo</key>
+    <string>$UPDATE_REPO</string>"
+fi
 OUT_DIR="${SWEEPER_OUT_DIR:-$ROOT/build}"
 APP="$OUT_DIR/$APP_NAME.app"
 
@@ -78,7 +105,8 @@ cat > "$APP/Contents/Info.plist" << PLIST
     <key>CFBundleShortVersionString</key>
     <string>$VERSION</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>$BUILD_NUMBER</string>
+    $UPDATE_REPO_PLIST
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.utilities</string>
     <key>LSMinimumSystemVersion</key>
@@ -117,4 +145,4 @@ else
     echo "Signed with $(codesign -dvv "$APP" 2>&1 | awk -F= '/^Authority=/ { print $2; exit }' | cut -d: -f1)"
 fi
 
-echo "Built $APP ($(lipo -archs "$APP/Contents/MacOS/$APP_NAME"))"
+echo "Built $APP $VERSION ($BUILD_NUMBER) ($(lipo -archs "$APP/Contents/MacOS/$APP_NAME")), updates from ${UPDATE_REPO:-nowhere}"

@@ -22,6 +22,21 @@ Sweeper > Settings (⌘,) > **Show in menu bar** puts CPU and memory use in the 
 
 While it is on, the item and the Status pane share one `mo status --watch` stream, and Sweeper keeps running after its window closes: the Dock icon goes away until the window is opened again (Open Sweeper, or opening the app from Finder or Spotlight). Pausing Live freezes the Status pane only; the menu bar keeps updating. Turning the setting off, or Command-dragging the item out of the menu bar, removes it and closing the window quits Sweeper again.
 
+## Updates
+
+Sweeper > **Check for Updates…** asks GitHub for the newest release of this repository (`GET /repos/<owner>/<repo>/releases/latest`, which skips drafts and pre-releases). Settings > **Updates** turns the automatic check on or off (on by default) and shows the version and when it last checked. The automatic check runs once a day while Sweeper is open and says nothing unless it finds a version you have not skipped; the menu bar summary and the sidebar then show *Sweeper x.y.z is available*.
+
+The update window shows the release notes, with **Skip This Version**, **Later** and **Install and Relaunch**. Installing:
+
+1. downloads `Sweeper-<version>.dmg` from the release and checks its size and SHA-256 against what GitHub reports for the file; a release asset without a checksum is not installed;
+2. mounts the image read-only and out of sight, and checks the Sweeper in it: this app's bundle identifier, the release's version, newer than the running copy, and a code signature that is intact for every architecture and nested tool (when the running copy is signed with a Developer ID, the new one must be signed by the same team);
+3. copies it next to the running app and swaps the two in one atomic rename, so there is never a moment without a Sweeper.app;
+4. quits, opens the new copy, which removes the old one when it starts.
+
+Nothing on disk changes until every check has passed, and a failed check says which one failed. Install waits while `mo clean` or `mo optimize` is running. A copy that cannot replace itself (a folder you cannot write to, or one macOS runs from a temporary read-only location) offers the release page instead.
+
+Releases are signed ad hoc, so macOS treats each update as a new app for privacy grants: after an update it may ask again for Desktop, Documents and Downloads, or need Full Disk Access granted again. A Developer ID signature avoids that.
+
 ## How it runs mo
 
 - mo starts without a terminal (stdin on `/dev/null`, `NO_COLOR=1`), which Mole treats as non-interactive mode.
@@ -43,6 +58,8 @@ Requires macOS 14 or later and Xcode (its Swift toolchain).
 open build/Sweeper.app
 ```
 
+The version comes from the `VERSION` file and the build number from the commit count. The repository the app checks for updates is the `origin` remote's when it is on GitHub; `SWEEPER_UPDATE_REPO=owner/repo` names another and `SWEEPER_UPDATE_REPO=none` builds an app that does not check.
+
 Copy `build/Sweeper.app` to `/Applications` to keep it. The script signs with the first *Apple Development* certificate in your keychain (or `SWEEPER_SIGN_IDENTITY`), so macOS keeps the folder and Full Disk Access grants across rebuilds. Without one it signs ad hoc, and macOS asks again after every rebuild. Either way the bundle is for this Mac, not for distribution.
 
 Other commands:
@@ -63,6 +80,12 @@ open -n -W -g --env SWEEPER_SNAPSHOT_DIR=/tmp/sweeper-snaps build/Sweeper.app
 ```
 
 Add `--env SWEEPER_SNAPSHOT_ONLY=status` or `=clean` to stop after the Status or Clean screens, or `=menubar` with `--args -showInMenuBar YES` to draw the menu bar label, its panel and Settings and check that closing and reopening the window works (the argument turns the item on for that launch only), `--env SWEEPER_SNAPSHOT_HEIGHT=1200` for a taller window (macOS caps it at the screen; Status is also captured scrolled to the bottom), and `--env SWEEPER_SNAPSHOT_DUMP=1` to print the window's view tree with each capture.
+
+`=update` draws the update window, the menu bar summary and Settings after a check, against the real release or against a saved feed named by `--env SWEEPER_UPDATE_FEED=file:///…/feed.json` (the API's JSON, with `browser_download_url` pointing at a local disk image). `--env SWEEPER_UPDATE_STATES=1` adds every state of the window, and `--env SWEEPER_UPDATE_INSTALL=1` installs what the check found: the copy is replaced, quits, and the new one opens in the background and writes its version to `snapshot.log`. Run it on throwaway copies outside Applications, built with their own identifier so they share no settings or privacy grants with your Sweeper; the update passes never look for `mo`:
+
+```bash
+SWEEPER_BUNDLE_ID=local.sweeper.Sweeper.updatetest SWEEPER_SIGN_IDENTITY=- SWEEPER_OUT_DIR=/tmp/sweeper-old ./scripts/build-app.sh debug
+```
 
 ## Share
 
@@ -87,6 +110,20 @@ xcrun notarytool store-credentials sweeper-notary --apple-id <apple-id> --team-i
 SWEEPER_NOTARY_PROFILE=sweeper-notary ./scripts/package-dmg.sh
 ```
 
+### Releasing an update
+
+Installed copies update from the newest published release, so a release must look like this:
+
+1. Raise the version in `VERSION` (for example `0.2.0`) and commit.
+2. `./scripts/package-dmg.sh` writes `dist/Sweeper-0.2.0.dmg`.
+3. Publish a release whose tag is `v` plus that version, with the disk image attached under the same name:
+
+```bash
+gh release create v0.2.0 dist/Sweeper-0.2.0.dmg build/mole-bundle/Mole-*-source.tar.gz --title "Sweeper 0.2.0" --notes-file notes.md
+```
+
+The tag, the version inside the app and the file name must agree, or installed copies refuse the update. GitHub records each file's SHA-256 when it is uploaded; that is the checksum the app compares. Drafts and pre-releases are never offered. The release notes are shown in the update window, Markdown included.
+
 ## Layout
 
 ```
@@ -94,7 +131,9 @@ Sources/Sweeper/
   App/      entry point, app state, debug snapshots
   CLI/      locating mo, spawning it in its own process group, parsing its report
   Models/   JSON shapes for status, analyze, history and the clean preview list
+  Update/   release feed, download and install checks, update state
   Views/    one view per screen plus shared components
-Tests/SweeperTests/   parser and decoder tests against real mo output shapes
+Tests/SweeperTests/   parser and decoder tests against real mo output shapes, update checks
+VERSION   the app's version
 scripts/  build-app.sh, bundle-mole.sh, package-dmg.sh, make-icon.swift
 ```

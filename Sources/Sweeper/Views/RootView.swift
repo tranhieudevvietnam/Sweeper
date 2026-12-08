@@ -69,6 +69,16 @@ struct RootView: View {
         .navigationSplitViewColumnWidth(min: 180, ideal: 200, max: 260)
         .safeAreaInset(edge: .bottom) {
             VStack(alignment: .leading, spacing: 2) {
+                if let version = model.updater.availableVersion {
+                    Button {
+                        model.showUpdateWindow()
+                    } label: {
+                        Label("Sweeper \(version.description) is available", systemImage: "arrow.down.circle.fill")
+                    }
+                    .buttonStyle(.link)
+                    .font(.caption.weight(.semibold))
+                    .padding(.bottom, 6)
+                }
                 Text(model.version.map { "mo \($0)" } ?? "mo")
                     .font(.caption.weight(.semibold))
                 Text(cli.isBundled ? "Included with Sweeper" : Format.shortPath(cli.executable))

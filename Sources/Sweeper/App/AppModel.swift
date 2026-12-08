@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Observation
+import SwiftUI
 
 /// App-wide state. Sessions live here so a running clean keeps going and
 /// keeps its output while you look at another tab.
@@ -17,6 +18,7 @@ final class AppModel {
     let status = StatusModel()
     let analyze = AnalyzeModel()
     let history = HistoryModel()
+    let updater = UpdateModel()
 
     /// Settings > Show in menu bar. While on, the menu bar item holds the
     /// status stream and Sweeper keeps running after its window closes.
@@ -48,8 +50,67 @@ final class AppModel {
     }
 
     init() {
+        #if DEBUG
+        // The update test passes run on throwaway copies: they never look for
+        // mo, whose path may lead into a folder macOS asks the user about.
+        cli = DebugSnapshots.skipsMole ? nil : MoleCLI.locate()
+        #else
         cli = MoleCLI.locate()
+        #endif
         updateMenuBarFeed()
+        updater.onFound = { [weak self] in self?.showUpdateWindow() }
+        updater.scheduleChecks()
+        // The copy an update replaced, or one an interrupted update left.
+        let app = Bundle.main.bundleURL
+        if let identifier = Bundle.main.bundleIdentifier {
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) {
+                UpdateInstaller.removeLeftovers(beside: app, bundleIdentifier: identifier)
+            }
+        }
+    }
+
+    // MARK: Updates
+
+    @ObservationIgnored private(set) var updateWindow: NSWindow?
+
+    /// Sweeper > Check for Updates…: shows the window and what the check finds.
+    func checkForUpdates() {
+        guard !updater.isWorking else {
+            showUpdateWindow()
+            return
+        }
+        Task { await updater.check(userInitiated: true) }
+        showUpdateWindow()
+    }
+
+    /// An AppKit window rather than a SwiftUI scene, so it opens the same way
+    /// from the menu bar item, with no main window, and is never restored at
+    /// launch with a stale result.
+    func showUpdateWindow(activate: Bool = true) {
+        if updateWindow == nil {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 200),
+                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.title = "Software Update"
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: UpdateView().environment(self))
+            window.center()
+            NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window,
+                                                   queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updater.dismiss() }
+            }
+            updateWindow = window
+        }
+        guard activate else {
+            updateWindow?.orderFrontRegardless()
+            return
+        }
+        NSApp.setActivationPolicy(.regular)
+        updateWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func closeUpdateWindow() {
+        updateWindow?.close()
     }
 
     private func updateMenuBarFeed() {

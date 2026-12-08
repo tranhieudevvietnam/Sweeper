@@ -24,6 +24,10 @@ struct SweeperApp: App {
         .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(replacing: .newItem) {}
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") { model.checkForUpdates() }
+                    .disabled(!model.updater.isConfigured)
+            }
             CommandMenu("Tools") {
                 Button("Uninstall Apps in Terminal") { model.openInTerminal(["uninstall"]) }
                 Button("Purge Project Artifacts in Terminal") { model.openInTerminal(["purge"]) }

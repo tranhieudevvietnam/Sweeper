@@ -96,39 +96,12 @@ struct MoleCLI: Sendable, Equatable {
 
     // MARK: Running
 
-    struct Capture: Sendable {
-        let stdout: Data
-        let stderr: String
-        let status: Int32
-    }
+    typealias Capture = ProcessRunner.Capture
 
     /// Runs mo to completion and returns its output. Cancelling the Task
     /// interrupts mo the way Ctrl-C would.
     func capture(_ arguments: [String]) async throws -> Capture {
-        let output = CaptureBuffer()
-        let handle = ProcessHandle()
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Capture, Error>) in
-                do {
-                    let process = try ProcessRunner.spawn(
-                        executable: executable,
-                        arguments: arguments,
-                        environment: environment,
-                        mergeStderr: false,
-                        onStdout: { output.appendOut($0) },
-                        onStderr: { output.appendErr($0) },
-                        onExit: { status in
-                            continuation.resume(returning: output.result(status: status))
-                        }
-                    )
-                    handle.set(process)
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
-        } onCancel: {
-            handle.interrupt()
-        }
+        try await ProcessRunner.capture(executable: executable, arguments: arguments, environment: environment)
     }
 
     struct ExitError: LocalizedError {
@@ -205,30 +178,6 @@ struct MoleCLI: Sendable, Equatable {
 
     static func shellQuote(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    }
-}
-
-/// Thread-safe accumulation for `capture`.
-private final class CaptureBuffer: @unchecked Sendable {
-    private let lock = NSLock()
-    private var out = Data()
-    private var err = Data()
-
-    func appendOut(_ data: Data) {
-        lock.lock(); out.append(data); lock.unlock()
-    }
-
-    func appendErr(_ data: Data) {
-        lock.lock(); err.append(data); lock.unlock()
-    }
-
-    func result(status: Int32) -> MoleCLI.Capture {
-        lock.lock(); defer { lock.unlock() }
-        return MoleCLI.Capture(
-            stdout: out,
-            stderr: ANSI.strip(String(decoding: err, as: UTF8.self)),
-            status: status
-        )
     }
 }
 
