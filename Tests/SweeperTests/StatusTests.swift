@@ -129,3 +129,13 @@ private func snapshot(_ json: String = watchLine) throws -> StatusSnapshot {
     #expect(Format.bytes(512) == "512 B")
     #expect(Format.bytes(nil) == "–")
 }
+
+@Test func menuBarReadingKeepsTheWholePercentsTheItemShows() throws {
+    let reading = StatusModel.MenuBarReading(try snapshot())
+    #expect(reading == StatusModel.MenuBarReading(cpu: 53, memory: 79))
+    // A change below half a percent leaves the item as it is.
+    let nudged = try snapshot(watchLine.replacingOccurrences(of: #""usage":53.1"#, with: #""usage":53.4"#))
+    #expect(StatusModel.MenuBarReading(nudged) == reading)
+    let missing = try snapshot(#"{"cpu":{"usage":12.5}}"#)
+    #expect(StatusModel.MenuBarReading(missing) == StatusModel.MenuBarReading(cpu: 13, memory: nil))
+}

@@ -9,9 +9,11 @@ struct MenuBarLabel: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        let snapshot = model.status.current?.snapshot
-        let cpu = snapshot?.cpu?.usage
-        let memory = snapshot?.memory?.usedPercent
+        // Only the rounded numbers: reading the whole update would redraw
+        // the item every two seconds, changed or not.
+        let reading = model.status.menuBarReading
+        let cpu = reading.cpu.map(Double.init)
+        let memory = reading.memory.map(Double.init)
         Image(nsImage: Self.image(cpu: cpu, memory: memory))
             .accessibilityLabel("Sweeper: CPU \(Self.percent(cpu)), memory \(Self.percent(memory))")
             .onAppear {
@@ -25,8 +27,22 @@ struct MenuBarLabel: View {
         return "\(Int(value.rounded()))%"
     }
 
+    #if DEBUG
+    /// For the idle snapshot pass: how often the item was drawn, and how long
+    /// that took.
+    @MainActor static var drawCount = 0
+    @MainActor static var drawSeconds = 0.0
+    #endif
+
     @MainActor
     static func image(cpu: Double?, memory: Double?) -> NSImage {
+        #if DEBUG
+        let started = Date()
+        defer {
+            drawCount += 1
+            drawSeconds += Date().timeIntervalSince(started)
+        }
+        #endif
         let renderer = ImageRenderer(content: Content(cpu: cpu, memory: memory))
         let scale = NSScreen.main?.backingScaleFactor ?? 2
         renderer.scale = scale
@@ -73,9 +89,16 @@ struct MenuBarPanel: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
 
+    /// SwiftUI keeps the panel's views alive while it is closed, sometimes
+    /// before they are in any window. Until the panel is on screen they show
+    /// the newest update without following the feed, so opening it shows
+    /// current numbers and a closed panel costs nothing.
+    @State private var isPanelVisible = false
+
     var body: some View {
+        let shown = isPanelVisible ? model.status.current : model.status.latestFrame
         VStack(alignment: .leading, spacing: 10) {
-            if let frame = model.status.current {
+            if let frame = shown {
                 summary(frame)
             } else if model.cli == nil {
                 Text("Sweeper could not find mo. Open Sweeper to choose it.")
@@ -116,6 +139,7 @@ struct MenuBarPanel: View {
         }
         .padding(14)
         .frame(width: 310)
+        .background(WindowVisibilityReader { isPanelVisible = $0 })
     }
 
     @ViewBuilder

@@ -179,8 +179,34 @@ final class StatusModel {
         var txHistory: [Double]
     }
 
-    /// The newest update. The menu bar item always shows this one.
+    /// What the menu bar item shows: CPU and memory use in whole percents.
+    struct MenuBarReading: Equatable {
+        var cpu: Int?
+        var memory: Int?
+
+        init(cpu: Int? = nil, memory: Int? = nil) {
+            self.cpu = cpu
+            self.memory = memory
+        }
+
+        init(_ snapshot: StatusSnapshot) {
+            self.init(cpu: Self.whole(snapshot.cpu?.usage), memory: Self.whole(snapshot.memory?.usedPercent))
+        }
+
+        static func whole(_ value: Double?) -> Int? {
+            guard let value, value.isFinite else { return nil }
+            return Int(value.rounded())
+        }
+    }
+
+    /// The newest update.
     private(set) var current: Frame?
+    /// `current` for views that are out of sight: reading it does not
+    /// subscribe them to updates, so they are not redrawn every two seconds.
+    @ObservationIgnored private(set) var latestFrame: Frame?
+    /// Changes only when a number the menu bar item shows changes, so the
+    /// item is not redrawn on every update.
+    private(set) var menuBarReading = MenuBarReading()
     private(set) var error: String?
     private(set) var isLoading = false
     /// True while a `mo status --watch` stream is feeding updates.
@@ -320,7 +346,8 @@ final class StatusModel {
                         continue
                     }
                     received = true
-                    self.isStreaming = true
+                    // Set only on a change: every set notifies the views.
+                    if !self.isStreaming { self.isStreaming = true }
                     self.apply(next)
                 }
                 return (received, nil)
@@ -350,8 +377,12 @@ final class StatusModel {
         txHistory.append(totals.tx)
         if rxHistory.count > Self.historyLength { rxHistory.removeFirst(rxHistory.count - Self.historyLength) }
         if txHistory.count > Self.historyLength { txHistory.removeFirst(txHistory.count - Self.historyLength) }
-        current = Frame(snapshot: next, updatedAt: Date(), rxHistory: rxHistory, txHistory: txHistory)
-        error = nil
+        let frame = Frame(snapshot: next, updatedAt: Date(), rxHistory: rxHistory, txHistory: txHistory)
+        latestFrame = frame
+        current = frame
+        let reading = MenuBarReading(next)
+        if reading != menuBarReading { menuBarReading = reading }
+        if error != nil { error = nil }
     }
 }
 

@@ -12,10 +12,20 @@ struct StatusView: View {
         let live: Bool
     }
 
+    /// While the window is closed, minimized or covered, the dashboard keeps
+    /// the frame it showed and stops following updates, which would cost a
+    /// full redraw every two seconds for nobody. It catches up as soon as it
+    /// can be seen again; the stream itself keeps running.
+    @State private var isWindowHidden = false
+    @State private var hiddenFrame: StatusModel.Frame?
+
     var body: some View {
         @Bindable var status = model.status
+        // Hidden, the live frame is not read at all, so updates do not
+        // reach this view.
+        let shown = isWindowHidden ? hiddenFrame : status.display
         Group {
-            if let snapshot = status.display?.snapshot {
+            if let snapshot = shown?.snapshot {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         header(snapshot)
@@ -30,7 +40,7 @@ struct StatusView: View {
                             memoryCard(snapshot)
                             diskCard(snapshot)
                             powerCard(snapshot)
-                            networkCard(snapshot)
+                            networkCard(snapshot, frame: shown)
                             if let thermal = snapshot.thermal, hasThermalRows(thermal) { thermalCard(thermal) }
                             if let ports = snapshot.thermal?.ports, !ports.isEmpty, let thermal = snapshot.thermal {
                                 portsCard(thermal)
@@ -49,10 +59,19 @@ struct StatusView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .background(WindowVisibilityReader { visible in
+            if visible {
+                isWindowHidden = false
+                hiddenFrame = nil
+            } else {
+                hiddenFrame = model.status.display
+                isWindowHidden = true
+            }
+        })
         .navigationTitle("Status")
         .toolbar {
             ToolbarItemGroup {
-                if let updated = status.display?.updatedAt {
+                if let updated = shown?.updatedAt {
                     Text("Updated \(updated.formatted(date: .omitted, time: .standard))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -397,7 +416,7 @@ struct StatusView: View {
 
     // MARK: Network
 
-    private func networkCard(_ s: StatusSnapshot) -> some View {
+    private func networkCard(_ s: StatusSnapshot, frame: StatusModel.Frame?) -> some View {
         let totals = s.networkTotals
         let info = [s.proxyLabel, s.primaryIP].compactMap { $0 }
         return Card(title: "Network", systemImage: "network") {
@@ -405,9 +424,9 @@ struct StatusView: View {
                 Text("Collecting…").foregroundStyle(.secondary)
             } else {
                 rateRow(label: "Down", systemImage: "arrow.down", value: totals.rx,
-                        history: model.status.display?.rxHistory ?? [], tint: .blue)
+                        history: frame?.rxHistory ?? [], tint: .blue)
                 rateRow(label: "Up", systemImage: "arrow.up", value: totals.tx,
-                        history: model.status.display?.txHistory ?? [], tint: .purple)
+                        history: frame?.txHistory ?? [], tint: .purple)
                 if !info.isEmpty {
                     Text(info.joined(separator: " · "))
                         .font(.callout).foregroundStyle(.secondary).monospacedDigit()

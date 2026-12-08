@@ -62,6 +62,10 @@ enum DebugSnapshots {
             await runMenuBar(model: model, dir: dir)
             return
         }
+        if ProcessInfo.processInfo.environment["SWEEPER_SNAPSHOT_ONLY"] == "idle" {
+            await runIdle(model: model, dir: dir)
+            return
+        }
 
         model.selectedPane = .status
         // A full collection (processes, sensors), then a few stream updates so
@@ -158,6 +162,54 @@ enum DebugSnapshots {
         model.showMainWindow()
         await pause(2)
         log("after Open Sweeper: policy=\(NSApp.activationPolicy() == .regular ? "regular" : "accessory") mainVisible=\(mainWindow?.isVisible ?? false)")
+    }
+
+    /// What Sweeper itself spends while it lives in the menu bar with no
+    /// window open: its CPU time over SWEEPER_IDLE_SECONDS (default 60), the
+    /// status updates in that time and how much went to drawing the item,
+    /// written to snapshot.log, then reopens the window and captures it.
+    /// Run it with `--args -showInMenuBar YES`.
+    /// The mo behind the stream is a separate process and is not counted.
+    private static func runIdle(model: AppModel, dir: URL) async {
+        await waitUntil(timeout: 20) { model.status.current.map { !$0.snapshot.isPartial } ?? false }
+        mainWindow?.performClose(nil)
+        // Let the closed window's views go away before measuring.
+        await pause(5)
+        let seconds = ProcessInfo.processInfo.environment["SWEEPER_IDLE_SECONDS"].flatMap(Double.init) ?? 60
+        let startCPU = processCPUSeconds()
+        let startDraws = MenuBarLabel.drawCount
+        let startDrawSeconds = MenuBarLabel.drawSeconds
+        var updates = 0
+        var last = model.status.current?.updatedAt
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            await pause(0.5)
+            if let at = model.status.current?.updatedAt, at != last {
+                updates += 1
+                last = at
+            }
+        }
+        let cpu = processCPUSeconds() - startCPU
+        let draws = MenuBarLabel.drawCount - startDraws
+        let drawMilliseconds = (MenuBarLabel.drawSeconds - startDrawSeconds) * 1000
+        log(String(format: "idle %.0fs: cpu %.2fs (%.1f%%), %d status updates, %.1f ms cpu per update, %d icon draws taking %.0f ms",
+                   seconds, cpu, cpu / seconds * 100, updates, updates > 0 ? cpu / Double(updates) * 1000 : 0, draws, drawMilliseconds))
+        // The dashboard stopped following updates while the window was
+        // closed; opened again it must show the newest one, which the
+        // capture's "Updated" time shows.
+        model.showMainWindow()
+        await pause(4)
+        let time = Date.FormatStyle(date: .omitted, time: .standard)
+        log("reopened: newest update \(model.status.current.map { $0.updatedAt.formatted(time) } ?? "none"), now \(Date().formatted(time))")
+        await capture("idle-reopened", dir: dir)
+    }
+
+    /// User and system CPU time this process has used, in seconds.
+    private static func processCPUSeconds() -> Double {
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        func seconds(_ time: timeval) -> Double { Double(time.tv_sec) + Double(time.tv_usec) / 1_000_000 }
+        return seconds(usage.ru_utime) + seconds(usage.ru_stime)
     }
 
     /// The update window against SWEEPER_UPDATE_FEED (a saved feed, often a
